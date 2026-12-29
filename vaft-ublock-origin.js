@@ -5191,6 +5191,26 @@ twitch-videoad.js text/javascript
             return false;
         }
     }
+    // Local answer for the mini player's access token request: no token, no error. Returns null when the body holds
+    // anything else (or cannot be parsed), so the caller falls back to the old server-side rejection. Main thread only.
+    function getMiniPlayerTokenResponse(body) {
+        try {
+            const parsed = JSON.parse(body);
+            const operations = Array.isArray(parsed) ? parsed : [parsed];
+            const isMiniPlayerToken = (op) => String(op?.operationName).startsWith('PlaybackAccessToken') && op?.variables?.playerType === 'picture-by-picture';
+            if (!operations.length || !operations.every(isMiniPlayerToken)) return null;
+            const results = operations.map((op) => ({
+                data: { streamPlaybackAccessToken: null, videoPlaybackAccessToken: null },
+                extensions: { durationMilliseconds: 1, operationName: op.operationName, requestID: 'vaft-local' }
+            }));
+            return new Response(JSON.stringify(Array.isArray(parsed) ? results : results[0]), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+            });
+        } catch {
+            return null;
+        }
+    }
     // Hook fetch() in the window scope to capture auth headers and modify player type requests
     function hookFetch() {
         console.log('[AD DEBUG] Window fetch hook installed');
@@ -5225,8 +5245,12 @@ twitch-videoad.js text/javascript
                         hasLoggedHeaders = true;
                         console.log('[AD DEBUG] GQL headers captured — DeviceId: ' + (GQLDeviceID ? 'yes' : 'no') + ', Auth: ' + (AuthorizationHeader ? 'yes' : 'no') + ', Integrity: ' + (ClientIntegrityHeader ? 'yes' : 'no'));
                     }
-                    // Get rid of mini player above chat - TODO: Reject this locally instead of having server reject it
+                    // Get rid of mini player above chat. Answered locally with an empty token: Twitch's mini player then
+                    // loads nothing, and no invalid request is sent (the server answered an empty body with HTTP 400,
+                    // logged by Twitch as "[apollo] Received non-200 response from GraphQL").
                     if (init && typeof init.body === 'string' && init.body.includes('PlaybackAccessToken') && init.body.includes('picture-by-picture')) {
+                        const localResponse = getMiniPlayerTokenResponse(init.body);
+                        if (localResponse) return Promise.resolve(localResponse);
                         init.body = '';
                     }
                     if (ForceAccessTokenPlayerType && typeof init?.body === 'string' && init.body.includes('PlaybackAccessToken')) {
